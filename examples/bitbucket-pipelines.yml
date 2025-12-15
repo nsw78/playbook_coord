@@ -1,0 +1,146 @@
+# Exemplo de Pipeline Bitbucket - Playbook DevOps
+# Este arquivo demonstra a estrutura recomendada para pipelines
+
+image: atlassian/default-image:4
+
+definitions:
+  steps:
+    - step: &lint-and-test
+        name: Lint & Test
+        caches:
+          - node
+        script:
+          - echo "=== Executando Lint ==="
+          - npm ci
+          - npm run lint
+          - echo "=== Executando Testes ==="
+          - npm test
+        artifacts:
+          - coverage/**
+    
+    - step: &build
+        name: Build
+        caches:
+          - docker
+        script:
+          - echo "=== Construindo Imagem Docker ==="
+          - export IMAGE_NAME=myapp:${BITBUCKET_COMMIT}
+          - docker build -t ${IMAGE_NAME} .
+          - docker tag ${IMAGE_NAME} myapp:latest
+          - echo "Build concluído com sucesso!"
+        services:
+          - docker
+    
+    - step: &security-scan
+        name: Security Scan
+        script:
+          - echo "=== Executando Security Scan ==="
+          - echo "Verificando vulnerabilidades..."
+          # Exemplo com Trivy
+          - docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy image myapp:latest
+          # Exemplo com npm audit
+          - npm audit --audit-level=moderate
+    
+    - step: &deploy-staging
+        name: Deploy to Staging
+        deployment: staging
+        trigger: manual
+        script:
+          - echo "=== Deploy para Staging ==="
+          - echo "Configurando kubectl..."
+          # Configuração do Kubernetes
+          - kubectl config set-cluster staging --server=$K8S_SERVER
+          - kubectl config set-context staging --cluster=staging
+          - kubectl config use-context staging
+          - echo "Aplicando manifests..."
+          - kubectl apply -f k8s/staging/
+          - kubectl rollout status deployment/myapp -n staging
+          - echo "Deploy concluído!"
+    
+    - step: &deploy-production
+        name: Deploy to Production
+        deployment: production
+        trigger: manual
+        script:
+          - echo "=== Deploy para Produção ==="
+          - echo "⚠️  ATENÇÃO: Deploy em ambiente de PRODUÇÃO"
+          - echo "Configurando kubectl..."
+          - kubectl config set-cluster production --server=$K8S_SERVER_PROD
+          - kubectl config set-context production --cluster=production
+          - kubectl config use-context production
+          - echo "Aplicando manifests..."
+          - kubectl apply -f k8s/production/
+          - kubectl rollout status deployment/myapp -n production
+          - echo "✅ Deploy em produção concluído!"
+          - echo "Aguardando estabilização..."
+          - sleep 30
+          - echo "Verificando health check..."
+          - kubectl get pods -n production
+
+pipelines:
+  # Pipeline para feature branches
+  branches:
+    feature/*:
+      - step: *lint-and-test
+      - step: *build
+    
+    # Pipeline para main (produção)
+    main:
+      - step: *lint-and-test
+      - step: *build
+      - step: *security-scan
+      - step: *deploy-staging
+      - step: *deploy-production
+    
+    # Pipeline para releases
+    release/*:
+      - step: *lint-and-test
+      - step: *build
+      - step: *security-scan
+      - step:
+          name: Deploy to Production (Release)
+          deployment: production
+          trigger: manual
+          script:
+            - echo "=== Deploy de Release para Produção ==="
+            - kubectl apply -f k8s/production/
+            - kubectl rollout status deployment/myapp -n production
+  
+  # Pipeline para pull requests
+  pull-requests:
+    '**':
+      - step: *lint-and-test
+      - step: *build
+  
+  # Pipeline para hotfix
+  custom:
+    hotfix:
+      - variables:
+          - name: HOTFIX_BRANCH
+            default: "hotfix/fix-name"
+      - step:
+          name: Hotfix - Fast Track
+          script:
+            - echo "=== HOTFIX: Pipeline Acelerado ==="
+            - npm ci
+            - npm test -- --bail
+            - docker build -t myapp:hotfix .
+      - step:
+          name: Deploy Hotfix to Production
+          deployment: production
+          trigger: manual
+          script:
+            - echo "🔥 Deploy de HOTFIX para produção"
+            - kubectl apply -f k8s/production/
+            - kubectl rollout status deployment/myapp -n production
+
+# Serviços
+services:
+  docker:
+    memory: 2048
+
+# Opções globais
+options:
+  max-time: 30
+  docker: true
+
